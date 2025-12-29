@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>高樓層地震模擬動畫</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1a1a1a; font-family: 'PingFang TC', sans-serif; }
+        canvas { display: block; }
+        .ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 20px;
+            border-radius: 12px;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            width: 280px;
+            user-select: none;
+        }
+        .warning {
+            color: #ff4d4d;
+            font-weight: bold;
+            animation: blink 1s infinite;
+            display: none;
+        }
+        @keyframes blink {
+            0% { opacity: 1; }
+            50% { opacity: 0.3; }
+            100% { opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="ui-panel">
+    <h2 class="text-xl font-bold mb-4">地震攻擊模擬</h2>
+    
+    <div class="mb-4">
+        <label class="block text-sm mb-1">地震震度 (Magnitude)</label>
+        <input type="range" id="magSlider" min="0" max="10" step="0.1" value="0" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer">
+        <div class="flex justify-between text-xs mt-1">
+            <span>輕微</span>
+            <span id="magValue">0.0</span>
+            <span>毀滅級</span>
+        </div>
+    </div>
+
+    <div class="mb-4">
+        <label class="block text-sm mb-1">震動頻率 (Frequency)</label>
+        <input type="range" id="freqSlider" min="0.5" max="5" step="0.1" value="2" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer">
+        <div class="flex justify-between text-xs mt-1">
+            <span>低頻 (長波)</span>
+            <span id="freqValue">2.0 Hz</span>
+            <span>高頻 (短波)</span>
+        </div>
+    </div>
+
+    <button id="resetBtn" class="w-full py-2 bg-blue-600 hover:bg-blue-500 rounded font-bold transition mb-3">重置模擬</button>
+    
+    <div id="warningText" class="warning text-center">⚠️ 偵測到強烈地震！</div>
+    
+    <div class="mt-4 text-[10px] text-gray-400">
+        * 注意：高樓層在低頻地震（長週期地震）時擺動幅度較大，這稱為建築物共振現象。
+    </div>
+</div>
+
+<script>
+    let scene, camera, renderer, buildings = [], ground;
+    let clock = new THREE.Clock();
+    let shakeIntensity = 0;
+    let shakeFrequency = 2;
+    let time = 0;
+
+    // UI 控制
+    const magSlider = document.getElementById('magSlider');
+    const freqSlider = document.getElementById('freqSlider');
+    const magValueDisplay = document.getElementById('magValue');
+    const freqValueDisplay = document.getElementById('freqValue');
+    const warningText = document.getElementById('warningText');
+    const resetBtn = document.getElementById('resetBtn');
+
+    window.onload = function() {
+        init();
+        animate();
+    };
+
+    function init() {
+        // 場景設定
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x111122);
+        scene.fog = new THREE.FogExp2(0x111122, 0.002);
+
+        // 攝影機
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 40, 100);
+        camera.lookAt(0, 20, 0);
+
+        // 渲染器
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // 燈光
+        const ambientLight = new THREE.AmbientLight(0x404040, 2);
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+        sunLight.position.set(50, 100, 50);
+        scene.add(sunLight);
+
+        // 地面
+        const groundGeo = new THREE.PlaneGeometry(2000, 2000);
+        const groundMat = new THREE.MeshPhongMaterial({ color: 0x222222, side: THREE.DoubleSide });
+        ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        // 加入網格輔助
+        const grid = new THREE.GridHelper(1000, 50, 0x444444, 0x222222);
+        scene.add(grid);
+
+        // 生成建築物群
+        createCity();
+
+        // 監聽視窗大小
+        window.addEventListener('resize', onWindowResize, false);
+        
+        // 滑鼠互動
+        let isMouseDown = false;
+        let mouseX = 0, mouseY = 0;
+        document.addEventListener('mousedown', () => isMouseDown = true);
+        document.addEventListener('mouseup', () => isMouseDown = false);
+        document.addEventListener('mousemove', (e) => {
+            if (isMouseDown) {
+                camera.position.x += (e.movementX * 0.1);
+                camera.lookAt(0, 20, 0);
+            }
+        });
+    }
+
+    function createCity() {
+        const buildingCount = 40;
+        const spacing = 25;
+
+        for (let i = 0; i < buildingCount; i++) {
+            const h = 10 + Math.random() * 60; // 隨機高度
+            const w = 5 + Math.random() * 5;
+            const d = 5 + Math.random() * 5;
+
+            const geometry = new THREE.BoxGeometry(w, h, d);
+            // 讓基準點在底部
+            geometry.translate(0, h / 2, 0);
+
+            // 建立窗戶貼圖效果
+            const material = new THREE.MeshPhongMaterial({ 
+                color: Math.random() > 0.5 ? 0x8899aa : 0x556677,
+                shininess: 100
+            });
+
+            const building = new THREE.Mesh(geometry, material);
+            
+            // 隨機分佈位置
+            building.position.x = (Math.random() - 0.5) * 200;
+            building.position.z = (Math.random() - 0.5) * 200;
+            
+            // 存儲原始屬性以便動畫計算
+            building.userData = {
+                height: h,
+                originalX: building.position.x,
+                originalZ: building.position.z,
+                stiffness: 1 / (h * 0.5) // 越高的建築物越「軟」，擺動週期越長
+            };
+
+            buildings.push(building);
+            scene.add(building);
+        }
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // UI 事件監聽
+    magSlider.oninput = function() {
+        shakeIntensity = parseFloat(this.value);
+        magValueDisplay.innerText = shakeIntensity.toFixed(1);
+        if (shakeIntensity > 5) {
+            warningText.style.display = 'block';
+        } else {
+            warningText.style.display = 'none';
+        }
+    };
+
+    freqSlider.oninput = function() {
+        shakeFrequency = parseFloat(this.value);
+        freqValueDisplay.innerText = shakeFrequency.toFixed(1) + ' Hz';
+    };
+
+    resetBtn.onclick = function() {
+        magSlider.value = 0;
+        shakeIntensity = 0;
+        magValueDisplay.innerText = "0.0";
+        warningText.style.display = 'none';
+    };
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const delta = clock.getDelta();
+        time += delta;
+
+        // 計算地震位移 (S波模擬)
+        const quakeX = Math.sin(time * shakeFrequency * 5) * (shakeIntensity * 0.5);
+        const quakeZ = Math.cos(time * shakeFrequency * 4) * (shakeIntensity * 0.3);
+
+        // 移動地面與攝影機（產生震動感）
+        if (shakeIntensity > 0) {
+            ground.position.x = quakeX;
+            ground.position.z = quakeZ;
+            
+            // 攝影機隨機微震
+            camera.position.x += (Math.random() - 0.5) * (shakeIntensity * 0.1);
+            camera.position.y += (Math.random() - 0.5) * (shakeIntensity * 0.1);
+        } else {
+            ground.position.x = 0;
+            ground.position.z = 0;
+        }
+
+        // 更新建築物擺動
+        buildings.forEach(b => {
+            if (shakeIntensity > 0) {
+                // 物理模擬：越高的地方擺動幅度越大
+                // 使用 userData.stiffness 模擬不同高度建築的固有頻率共振
+                const resonance = Math.sin(time * shakeFrequency * 3 * b.userData.stiffness * 10);
+                const swayScale = (b.userData.height / 10) * (shakeIntensity * 0.05);
+                
+                // 頂部偏移
+                b.rotation.z = Math.sin(time * shakeFrequency * 2) * swayScale * 0.1;
+                b.rotation.x = Math.cos(time * shakeFrequency * 1.5) * swayScale * 0.05;
+                
+                // 基礎位移（隨地面移動）
+                b.position.x = b.userData.originalX + quakeX;
+                b.position.z = b.userData.originalZ + quakeZ;
+            } else {
+                // 平復期：慢慢回到原位
+                b.rotation.z *= 0.95;
+                b.rotation.x *= 0.95;
+                b.position.x = b.userData.originalX;
+                b.position.z = b.userData.originalZ;
+            }
+        });
+
+        renderer.render(scene, camera);
+    }
+</script>
+
+</body>
+</html>
